@@ -4,34 +4,143 @@ on:
   push:
     branches:
       - master
+  # Lets release.yml reuse this build
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned, so that changes in the gallery can't break the build
+  GALLERY_REF: cdcb0d8d89e2e075984fc65f0d7d8d23c8f5feeb
+  GALLERY_FOLDERS: |
+    Released/Gen 4
+    Released/Gen 5
+    Released/Gen 6
+    Released/Gen 7
+    Unreleased
 
 jobs:
   build:
-    name: Build for ${{ matrix.os }}
+    name: Build for ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macOS-12]
+        # PKSM's pack.py downloads these exact asset names from the latest release
         include:
-          - os: ubuntu-22.04
-            cc: gcc-11
-            cxx: g++-11
-            osstring: Linux
-          - os: macOS-12
-            cc: gcc-11
-            cxx: g++-11
-            osstring: Darwin
+          - name: Linux
+            os: ubuntu-24.04
+            asset: gallerypack-linux
+            shell: bash
+          - name: macOS
+            os: macos-15
+            asset: gallerypack-mac
+            shell: bash
+          - name: Windows
+            os: windows-2025
+            asset: gallerypack-windows.exe
+            shell: msys2 {0}
+
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
 
     steps:
-    - uses: actions/checkout@v2
-      with:
-        submodules: recursive
-    - name: make
-      run: make CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
-      env:
-        OS: ${{ matrix.osstring }}
-    - name: Upload built file
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ matrix.os }}
-        path: gallerypack
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libbz2-dev
+
+      - name: Install dependencies (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-bzip2
+
+      - name: Build
+        if: runner.os != 'macOS'
+        run: make -j4 EXEC_NAME=${{ matrix.asset }}
+
+      - name: Build universal binary (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          for arch in arm64 x86_64; do
+            make -j4 CC="clang -arch $arch" CXX="clang++ -arch $arch" BUILD="build/$arch" EXEC_NAME="gallerypack-$arch"
+          done
+          lipo -create -output ${{ matrix.asset }} gallerypack-arm64 gallerypack-x86_64
+          codesign --force --sign - ${{ matrix.asset }}
+          lipo ${{ matrix.asset }} -verify_arch arm64 x86_64
+
+      - name: Get EventsGallery
+        uses: actions/checkout@v7
+        with:
+          repository: projectpokemon/EventsGallery
+          ref: ${{ env.GALLERY_REF }}
+          path: EventsGallery
+          sparse-checkout: ${{ env.GALLERY_FOLDERS }}
+
+      - name: Pack EventsGallery
+        if: runner.os != 'macOS'
+        run: |
+          ./${{ matrix.asset }} EventsGallery core/personals
+          mkdir packed
+          mv out packed/${{ matrix.name }}
+
+      # Apple silicon runners can run the Intel half through Rosetta
+      - name: Pack EventsGallery (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir packed
+          for arch in arm64 x86_64; do
+            arch "-$arch" ./${{ matrix.asset }} EventsGallery core/personals
+            mv out "packed/macOS-$arch"
+          done
+
+      - name: Upload packed events
+        uses: actions/upload-artifact@v7
+        with:
+          name: packed-${{ matrix.name }}
+          path: packed
+          if-no-files-found: error
+
+      - name: Upload built file
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  test:
+    name: Test output
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get EventsGallery
+        uses: actions/checkout@v7
+        with:
+          repository: projectpokemon/EventsGallery
+          ref: ${{ env.GALLERY_REF }}
+          path: EventsGallery
+          sparse-checkout: ${{ env.GALLERY_FOLDERS }}
+
+      - name: Get packed events
+        uses: actions/download-artifact@v8
+        with:
+          pattern: packed-*
+          path: packed
+          merge-multiple: true
+
+      - name: Check packed events
+        run: python3 tests/check_output.py EventsGallery packed/Linux packed/Windows packed/macOS-arm64 packed/macOS-x86_64
