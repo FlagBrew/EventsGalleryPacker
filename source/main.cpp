@@ -220,13 +220,18 @@ void scanDir(std::vector<u8>& outData, nlohmann::json& outSheet, const std::file
 
             outSheet["wondercards"].emplace_back(entry);
 
+            // Some events were distributed both shiny and non-shiny, with cards that are otherwise
+            // the same
+            const bool shiny = wc->pokemon() && wc->shiny();
+
             bool inMatches = false;
             for (auto& match : outSheet["matches"])
             {
                 if (match["species"] == entry["species"] && match["form"] == entry["form"] &&
                     match["gender"] == entry["gender"] && match["item"] == entry["item"] &&
                     match["id"] == entry["id"] && match["TID"] == entry["TID"] &&
-                    match["SID"] == entry["SID"] && match["moves"][0] == entry["moves"][0] &&
+                    match["SID"] == entry["SID"] && match["shiny"] == shiny &&
+                    match["moves"][0] == entry["moves"][0] &&
                     match["moves"][1] == entry["moves"][1] &&
                     match["moves"][2] == entry["moves"][2] &&
                     match["moves"][3] == entry["moves"][3])
@@ -266,6 +271,7 @@ void scanDir(std::vector<u8>& outData, nlohmann::json& outSheet, const std::file
                 match["id"]            = entry["id"];
                 match["TID"]           = entry["TID"];
                 match["SID"]           = entry["SID"];
+                match["shiny"]         = shiny;
                 match["moves"]         = entry["moves"];
                 match["indices"]       = nlohmann::json::object();
                 match["indices"][lang] = outSheet["wondercards"].size() - 1;
