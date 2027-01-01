@@ -40,12 +40,16 @@ DEPSFILES		:=	$(BUILD_OFILES:.o=.d)
 LD		:=	$(if $(CPPFILES),$(CXX),$(CC))
 LDFLAGS	:=	-lbz2 -flto
 
-ifeq ($(OS),Windows_NT)
-EXEC_NAME	:=	gallerypack.exe
-else
-LDFLAGS	+=	-lstdc++fs
+# Windows sets OS=Windows_NT by itself, other systems don't set it
+ifeq ($(OS),)
+OS	:=	$(shell uname -s)
 endif
 
+ifeq ($(OS),Windows_NT)
+EXEC_NAME	:=	gallerypack.exe
+endif
+
+# macOS doesn't support static executables. It ships libbz2 and libc++ though
 ifneq ($(OS),Darwin)
 LDFLAGS	+=	-static
 endif
