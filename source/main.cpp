@@ -24,7 +24,15 @@ static constexpr std::string_view extensions[] = {
 void scanDir(std::vector<u8>& outData, nlohmann::json& outSheet, const std::filesystem::path& root,
     bool released)
 {
-    for (auto& file : std::filesystem::recursive_directory_iterator{root})
+    // Every system lists directories in its own order, and only the first of several similar cards
+    // can be selected in PKSM. Sort them, so that the same gallery always gives the same output
+    std::vector<std::filesystem::directory_entry> files(
+        std::filesystem::recursive_directory_iterator{root},
+        std::filesystem::recursive_directory_iterator{});
+    std::ranges::sort(files, {}, [](const std::filesystem::directory_entry& file)
+        { return file.path().generic_u8string(); });
+
+    for (auto& file : files)
     {
         bool goodExtension = false;
         for (const auto& extension : extensions)
@@ -349,7 +357,8 @@ int main(int argc, char** argv)
             scanDir(data, sheet, dir, false);
         }
 
-        std::sort(sheet["matches"].begin(), sheet["matches"].end(),
+        // Stable, so that matches with the same ID also have the same order everywhere
+        std::stable_sort(sheet["matches"].begin(), sheet["matches"].end(),
             [](const nlohmann::json& j1, const nlohmann::json& j2)
             { return j1["id"].get<int>() < j2["id"].get<int>(); });
 

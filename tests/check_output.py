@@ -5,8 +5,7 @@ Checks gallerypack's output against the EventsGallery files it was made from.
 Usage: check_output.py <EventsGallery directory> <output directory>...
 
 Cards are parsed here from scratch instead of reusing PKSM-Core, so that mistakes in the packer
-can't hide in the test. The order of the cards depends on how the OS lists directories, so it isn't
-checked.
+can't hide in the test. Cards have to be sorted by path, so that the output is the same on every OS.
 """
 
 import bz2
@@ -127,7 +126,7 @@ def match_key(info):
 
 
 def read_gallery(gallery, gen):
-    """Lists the (extension, released, content, language) of every card that has to be packed"""
+    """Lists the (extension, released, content, language) of every card that has to be packed, in order"""
     released = gallery / "Released" / f"Gen {gen}"
     folders = [(released / "3DS" / "Wondercards" if gen == 7 else released / "Wondercards", True)]
     if gen == 4:
@@ -136,7 +135,7 @@ def read_gallery(gallery, gen):
 
     cards = []
     for folder, is_released in folders:
-        for path in folder.rglob("*"):
+        for path in sorted(folder.rglob("*"), key=lambda path: path.as_posix().encode()):
             extension = path.suffix[1:]
             if extension not in EXTENSIONS or not path.is_file():
                 continue
@@ -172,10 +171,12 @@ def check_generation(gallery, out, gen):
         contents.append(data[offset : offset + card["size"]])
         offset += card["size"]
     assert offset == len(data), "the cards don't cover the whole data"
-    packed = Counter((c["type"], c["released"], content) for c, content in zip(cards, contents))
-    expected = Counter(card[:3] for card in source)
-    missing, extra = (expected - packed).total(), (packed - expected).total()
-    assert packed == expected, f"{missing} cards missing, {extra} cards not in the gallery"
+    packed = [(c["type"], c["released"], content) for c, content in zip(cards, contents)]
+    expected = [card[:3] for card in source]
+    missing = (Counter(expected) - Counter(packed)).total()
+    extra = (Counter(packed) - Counter(expected)).total()
+    assert not missing and not extra, f"{missing} cards missing, {extra} cards not in the gallery"
+    assert packed == expected, "cards aren't sorted by path"
 
     # The sheet describes each card correctly
     infos = []
@@ -192,32 +193,25 @@ def check_generation(gallery, out, gen):
             if "title" in info:
                 assert card["name"] == prefix + info["title"], f"card {index}: wrong name {card['name']}"
 
-    # There's one match per distinct event, with all of the languages it was released in
-    languages = defaultdict(set)
-    released = set()
-    content_languages = defaultdict(set)
-    for extension, is_released, content, language in source:
-        key = match_key(parse(content, extension))
-        languages[key].add(language)
-        content_languages[content].add(language)
-        if is_released:
-            released.add((key, language))
-    seen = set()
+    # There's one match per distinct event, with all of the languages it was released in. Each
+    # language has the first of its cards, but released ones come before unreleased ones
+    events = defaultdict(dict)
+    for index, (extension, is_released, content, language) in enumerate(source):
+        event = events[match_key(parse(content, extension))]
+        if language not in event or (is_released and not source[event[language]][1]):
+            event[language] = index
+    seen = []
     for match in matches:
         keys = {match_key(infos[index]) for index in match.values()}
         assert len(keys) == 1, f"match {match} mixes different events"
         key = keys.pop()
         assert key not in seen, f"match {match} is a duplicate"
-        seen.add(key)
-        assert set(match) == languages[key], f"match {match}: expected languages {languages[key]}"
-        for language, index in match.items():
-            assert language in content_languages[contents[index]], f"match {match}: {language} is wrong"
-            assert cards[index]["released"] or (key, language) not in released, (
-                f"match {match}: {language} is unreleased, but there's a released card"
-            )
-    assert seen == set(languages), f"{len(set(languages) - seen)} events have no match"
-    ids = [infos[next(iter(match.values()))]["id"] for match in matches]
-    assert ids == sorted(ids), "matches aren't sorted by id"
+        seen.append(key)
+        assert match == events[key], f"match {match}: expected {events[key]}"
+    assert len(seen) == len(events), f"{len(events) - len(seen)} events have no match"
+    # Matches with the same id are in the order of their first card
+    by_id = sorted(events, key=lambda key: key[MATCH_FIELDS.index("id")])
+    assert seen == by_id, "matches aren't sorted by id"
     return len(cards), len(matches)
 
 
